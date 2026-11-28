@@ -10,7 +10,10 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import com.example.drivesafeassistant.utils.DetectedSpeechLang
+import com.example.drivesafeassistant.utils.DrivePrefs
 import com.example.drivesafeassistant.utils.DriveSafeLog
+import com.example.drivesafeassistant.utils.LanguageDetector
 import com.example.drivesafeassistant.utils.Speech
 
 class NotificationReaderService : NotificationListenerService() {
@@ -42,14 +45,17 @@ class NotificationReaderService : NotificationListenerService() {
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
 
         val since = Speech.driveModeSince(this)
-        if (since > 0L && sbn.postTime < since) return
+        if (since > 0L && sbn.postTime + 2_000L < since) return
 
-        val text = spokenText(sbn) ?: return
-        DriveSafeLog.call("NotificationReader.forward", text)
-        DriveModeSpeechService.speak(this, text)
+        val spoken = spokenText(sbn) ?: return
+        DriveSafeLog.call("NotificationReader.forward", "lang=${spoken.language} text=${spoken.text}")
+        DriveModeSpeechService.ensureRunning(this)
+        Speech.ensure(this) {
+            Speech.speak(spoken.text, queue = true, language = spoken.language)
+        }
     }
 
-    private fun spokenText(sbn: StatusBarNotification): String? {
+    private fun spokenText(sbn: StatusBarNotification): SpokenNotification? {
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
@@ -60,13 +66,29 @@ class NotificationReaderService : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
 
-        return buildString {
-            append("Notification from ")
-            append(app)
-            if (title.isNotEmpty()) append(". ").append(title)
-            if (body.isNotEmpty() && body != title) append(". ").append(body)
+        val content = buildString {
+            if (title.isNotEmpty()) append(title)
+            if (body.isNotEmpty() && body != title) {
+                if (isNotEmpty()) append(". ")
+                append(body)
+            }
         }
+        val language = LanguageDetector.resolve(
+            DrivePrefs.ttsLanguagePreference(this),
+            content.ifBlank { app }
+        )
+        val prefix = when (language) {
+            DetectedSpeechLang.POLISH -> "Powiadomienie z $app"
+            DetectedSpeechLang.ENGLISH -> "Notification from $app"
+        }
+        val text = if (content.isEmpty()) prefix else "$prefix. $content"
+        return SpokenNotification(text, language)
     }
+
+    private data class SpokenNotification(
+        val text: String,
+        val language: DetectedSpeechLang
+    )
 
     companion object {
         private const val REBIND_RETRY_MS = 1500L
@@ -78,11 +100,6 @@ class NotificationReaderService : NotificationListenerService() {
         fun hasAccess(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
-        /**
-         * Access can stay ON in Settings while the system binding is dead
-         * (common after the app sits unused for hours). requestRebind first;
-         * if that fails, soft-toggle the component to force a new bind.
-         */
         fun ensureBound(context: Context) {
             val app = context.applicationContext
             val component = ComponentName(app, NotificationReaderService::class.java)

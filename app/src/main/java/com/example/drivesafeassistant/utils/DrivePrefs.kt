@@ -1,0 +1,101 @@
+package com.example.drivesafeassistant.utils
+
+import android.content.Context
+
+object DrivePrefs {
+    private const val PREFS = "drive_safe_prefs"
+    private const val KEY_AUTO_DETECT = "auto_detect_enabled"
+    private const val KEY_EXIT_TIMEOUT_MIN = "exit_timeout_minutes"
+    private const val KEY_IN_VEHICLE = "in_vehicle"
+    private const val KEY_PROMPT_DECLINED = "prompt_declined_until_exit"
+    private const val KEY_PROMPT_PENDING = "prompt_pending"
+    private const val KEY_CAR_BT_CONNECTED = "car_bt_connected"
+    private const val KEY_CAR_MODE = "car_mode_active"
+    private const val KEY_PENDING_EXIT_AT = "pending_exit_disable_at"
+    private const val KEY_TTS_LANGUAGE = "tts_language_preference"
+
+    const val EXIT_TIMEOUT_MANUAL = 0
+    const val DEFAULT_EXIT_TIMEOUT_MINUTES = 5
+    val EXIT_TIMEOUT_MINUTE_OPTIONS = listOf(1, 2, 5, 10)
+
+    fun isAutoDetectEnabled(context: Context) =
+        prefs(context).getBoolean(KEY_AUTO_DETECT, true)
+
+    fun setAutoDetectEnabled(context: Context, enabled: Boolean) {
+        DriveSafeLog.call("DrivePrefs.setAutoDetectEnabled", "enabled=$enabled")
+        prefs(context).edit().putBoolean(KEY_AUTO_DETECT, enabled).apply()
+    }
+
+    fun exitTimeoutMinutes(context: Context) =
+        prefs(context).getInt(KEY_EXIT_TIMEOUT_MIN, DEFAULT_EXIT_TIMEOUT_MINUTES)
+
+    fun isExitTimeoutManual(context: Context) =
+        exitTimeoutMinutes(context) == EXIT_TIMEOUT_MANUAL
+
+    fun setExitTimeoutMinutes(context: Context, minutes: Int) {
+        val value = when {
+            minutes == EXIT_TIMEOUT_MANUAL -> EXIT_TIMEOUT_MANUAL
+            else -> EXIT_TIMEOUT_MINUTE_OPTIONS.minByOrNull { kotlin.math.abs(it - minutes) }
+                ?: DEFAULT_EXIT_TIMEOUT_MINUTES
+        }
+        DriveSafeLog.call("DrivePrefs.setExitTimeoutMinutes", "minutes=$value")
+        prefs(context).edit().putInt(KEY_EXIT_TIMEOUT_MIN, value).apply()
+    }
+
+    fun isInVehicle(context: Context) =
+        prefs(context).getBoolean(KEY_IN_VEHICLE, false)
+
+    fun setInVehicle(context: Context, inVehicle: Boolean) {
+        DriveSafeLog.call("DrivePrefs.setInVehicle", "inVehicle=$inVehicle")
+        prefs(context).edit().putBoolean(KEY_IN_VEHICLE, inVehicle).apply()
+    }
+
+    fun isPromptDeclinedUntilExit(context: Context) =
+        prefs(context).getBoolean(KEY_PROMPT_DECLINED, false)
+
+    fun setPromptDeclinedUntilExit(context: Context, declined: Boolean) {
+        DriveSafeLog.call("DrivePrefs.setPromptDeclinedUntilExit", "declined=$declined")
+        prefs(context).edit().putBoolean(KEY_PROMPT_DECLINED, declined).apply()
+    }
+
+    fun isPromptPending(context: Context) =
+        prefs(context).getBoolean(KEY_PROMPT_PENDING, false)
+
+    fun setPromptPending(context: Context, pending: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PROMPT_PENDING, pending).apply()
+    }
+
+    fun isCarBluetoothConnected(context: Context) =
+        prefs(context).getBoolean(KEY_CAR_BT_CONNECTED, false)
+
+    fun setCarBluetoothConnected(context: Context, connected: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CAR_BT_CONNECTED, connected).apply()
+    }
+
+    fun isCarModeActive(context: Context) =
+        prefs(context).getBoolean(KEY_CAR_MODE, false)
+
+    fun setCarModeActive(context: Context, active: Boolean) {
+        prefs(context).edit().putBoolean(KEY_CAR_MODE, active).apply()
+    }
+
+    fun pendingExitDisableAt(context: Context) =
+        prefs(context).getLong(KEY_PENDING_EXIT_AT, 0L)
+
+    fun setPendingExitDisableAt(context: Context, atMillis: Long) {
+        prefs(context).edit().putLong(KEY_PENDING_EXIT_AT, atMillis).apply()
+    }
+
+    fun ttsLanguagePreference(context: Context) =
+        TtsLanguagePreference.fromStorage(
+            prefs(context).getString(KEY_TTS_LANGUAGE, TtsLanguagePreference.AUTO.name)
+        )
+
+    fun setTtsLanguagePreference(context: Context, preference: TtsLanguagePreference) {
+        DriveSafeLog.call("DrivePrefs.setTtsLanguagePreference", preference.name)
+        prefs(context).edit().putString(KEY_TTS_LANGUAGE, preference.name).apply()
+    }
+
+    private fun prefs(context: Context) =
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+}

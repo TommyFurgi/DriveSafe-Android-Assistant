@@ -6,6 +6,8 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -14,23 +16,35 @@ object Speech : TextToSpeech.OnInitListener {
     private const val PREFS = "drive_safe_prefs"
     private const val KEY_DRIVE_MODE = "drive_mode_active"
     private const val KEY_DRIVE_MODE_SINCE = "drive_mode_since"
+    private const val INIT_TIMEOUT_MS = 8_000L
+
+    private val polishLocale = Locale.forLanguageTag("pl-PL")
+    private val englishLocale = Locale.US
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private val attrs = AudioAttributes.Builder()
-        .setUsage(AudioAttributes.USAGE_MEDIA)
+        .setUsage(AudioAttributes.USAGE_ASSISTANCE_NAVIGATION_GUIDANCE)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
-    private val pending = ArrayDeque<Pair<String, Boolean>>()
+    private val pending = ArrayDeque<PendingUtterance>()
     private lateinit var appContext: Context
     private lateinit var audio: AudioManager
     private var tts: TextToSpeech? = null
     private var focus: AudioFocusRequest? = null
     private var readyCallback: (() -> Unit)? = null
+    private var activeLocale: Locale? = null
+    private var initializing = false
+    private var retryAfterRecreate: PendingUtterance? = null
+    private var focusGranted = false
 
     @Volatile var isReady = false
         private set
 
     @Volatile var isEnglishAvailable = false
+        private set
+
+    @Volatile var isPolishAvailable = false
         private set
 
     fun isDriveModeOn(context: Context) =
@@ -44,48 +58,96 @@ object Speech : TextToSpeech.OnInitListener {
         prefs(context).edit()
             .putBoolean(KEY_DRIVE_MODE, active)
             .putLong(KEY_DRIVE_MODE_SINCE, if (active) System.currentTimeMillis() else 0L)
-            .apply()
+            .commit()
         if (!active) stop()
+        else ensure(context)
     }
 
     fun ensure(context: Context, onReady: (() -> Unit)? = null) {
-        DriveSafeLog.call("Speech.ensure", "ready=$isReady")
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { ensure(app, onReady) }
+            return
+        }
+        DriveSafeLog.call("Speech.ensure", "ready=$isReady initializing=$initializing")
+        appContext = app
+        if (!::audio.isInitialized) {
+            audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        }
         if (onReady != null) {
             if (isReady) onReady() else readyCallback = onReady
         }
-        if (tts != null) return
-        synchronized(this) {
-            if (tts != null) return
-            appContext = context.applicationContext
-            audio = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            isReady = false
-            tts = TextToSpeech(appContext, this)
-        }
+        if (isReady && tts != null) return
+        if (initializing) return
+        startEngine(app)
     }
 
-    fun speak(text: String, queue: Boolean = false) {
-        DriveSafeLog.call("Speech.speak", "queue=$queue text=\"$text\"")
-        if (text.isBlank()) return
-        val engine = tts
-        if (!isReady || engine == null) {
-            synchronized(pending) { pending.add(text to queue) }
-            if (::appContext.isInitialized) ensure(appContext)
+    fun ensureFresh(context: Context, onReady: (() -> Unit)? = null) {
+        val app = context.applicationContext
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { ensureFresh(app, onReady) }
             return
         }
-        say(engine, text, queue)
+        DriveSafeLog.call("Speech.ensureFresh")
+        if (onReady != null) readyCallback = onReady
+        recreateEngine(retry = null)
+    }
+
+    fun speak(text: String, queue: Boolean = false, language: DetectedSpeechLang? = null) {
+        if (text.isBlank()) return
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { speak(text, queue, language) }
+            return
+        }
+        DriveSafeLog.call("Speech.speak", "queue=$queue lang=$language text=\"$text\"")
+        val resolved = language ?: resolveLanguage(text)
+        val engine = tts
+        if (!isReady || engine == null) {
+            synchronized(pending) { pending.add(PendingUtterance(text, queue, resolved)) }
+            if (::appContext.isInitialized) ensure(appContext) else return
+            return
+        }
+        say(engine, text, queue, resolved)
     }
 
     fun stop() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { stop() }
+            return
+        }
         DriveSafeLog.call("Speech.stop")
         synchronized(pending) { pending.clear() }
+        retryAfterRecreate = null
         runCatching { tts?.stop() }
         abandonFocus()
     }
 
+    fun shutdown() {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            mainHandler.post { shutdown() }
+            return
+        }
+        DriveSafeLog.call("Speech.shutdown")
+        mainHandler.removeCallbacks(initTimeout)
+        stop()
+        runCatching { tts?.shutdown() }
+        tts = null
+        isReady = false
+        initializing = false
+        activeLocale = null
+    }
+
     override fun onInit(status: Int) {
         DriveSafeLog.call("Speech.onInit", "status=$status")
-        val engine = tts ?: return
-        if (status != TextToSpeech.SUCCESS) return
+        mainHandler.removeCallbacks(initTimeout)
+        initializing = false
+        val engine = tts
+        if (engine == null || status != TextToSpeech.SUCCESS) {
+            DriveSafeLog.call("Speech.onInit", "failed — clearing engine")
+            tts = null
+            isReady = false
+            return
+        }
 
         engine.setAudioAttributes(attrs)
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -103,48 +165,167 @@ object Speech : TextToSpeech.OnInitListener {
                 DriveSafeLog.call("Speech.onError", "id=$utteranceId")
                 abandonFocus()
             }
+
+            override fun onError(utteranceId: String?, errorCode: Int) {
+                DriveSafeLog.call("Speech.onError", "id=$utteranceId code=$errorCode")
+                abandonFocus()
+            }
         })
 
-        val lang = engine.setLanguage(Locale.US)
-        isEnglishAvailable =
-            lang != TextToSpeech.LANG_MISSING_DATA && lang != TextToSpeech.LANG_NOT_SUPPORTED
+        isEnglishAvailable = isLanguageSupported(engine, englishLocale)
+        isPolishAvailable = isLanguageSupported(engine, polishLocale)
+        applyLanguage(engine, DetectedSpeechLang.ENGLISH)
         isReady = true
+        DriveSafeLog.call(
+            "Speech.onInit",
+            "en=$isEnglishAvailable pl=$isPolishAvailable"
+        )
 
+        val recreate = retryAfterRecreate
+        retryAfterRecreate = null
         val queued = synchronized(pending) { pending.toList().also { pending.clear() } }
-        queued.forEachIndexed { index, (text, queue) ->
-            say(engine, text, queue = index > 0 || queue)
+        if (recreate != null) {
+            say(engine, recreate.text, recreate.queue, recreate.language)
+        }
+        queued.forEachIndexed { index, item ->
+            say(engine, item.text, queue = recreate != null || index > 0 || item.queue, item.language)
         }
         readyCallback?.invoke()
         readyCallback = null
     }
 
-    private fun say(engine: TextToSpeech, text: String, queue: Boolean) {
-        DriveSafeLog.call("Speech.say", "queue=$queue text=\"$text\"")
+    private val initTimeout = Runnable {
+        if (!isReady) {
+            DriveSafeLog.call("Speech.initTimeout", "TTS init stuck — recreating")
+            recreatingFromTimeout()
+        }
+    }
+
+    private fun recreatingFromTimeout() {
+        initializing = false
+        runCatching { tts?.shutdown() }
+        tts = null
+        if (::appContext.isInitialized) startEngine(appContext)
+    }
+
+    private fun startEngine(app: Context) {
+        DriveSafeLog.call("Speech.startEngine")
+        appContext = app
+        if (!::audio.isInitialized) {
+            audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        }
+        isReady = false
+        initializing = true
+        activeLocale = null
+        tts = TextToSpeech(app, this)
+        mainHandler.removeCallbacks(initTimeout)
+        mainHandler.postDelayed(initTimeout, INIT_TIMEOUT_MS)
+    }
+
+    private fun resolveLanguage(text: String): DetectedSpeechLang {
+        val preference = if (::appContext.isInitialized) {
+            DrivePrefs.ttsLanguagePreference(appContext)
+        } else {
+            TtsLanguagePreference.AUTO
+        }
+        return LanguageDetector.resolve(preference, text)
+    }
+
+    private fun say(
+        engine: TextToSpeech,
+        text: String,
+        queue: Boolean,
+        language: DetectedSpeechLang
+    ) {
+        val used = applyLanguage(engine, language)
+        DriveSafeLog.call("Speech.say", "queue=$queue lang=$used text=\"$text\"")
         requestFocus()
         val mode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
         }
-        engine.speak(text, mode, params, "drive_safe_${System.nanoTime()}")
+        val result = engine.speak(text, mode, params, "drive_safe_${System.nanoTime()}")
+        if (result == TextToSpeech.ERROR) {
+            DriveSafeLog.call("Speech.say", "speak ERROR — recreating TTS")
+            recreateEngine(PendingUtterance(text, queue = false, language))
+        }
+    }
+
+    private fun recreateEngine(retry: PendingUtterance?) {
+        DriveSafeLog.call("Speech.recreateEngine", "retry=${retry != null}")
+        mainHandler.removeCallbacks(initTimeout)
+        retryAfterRecreate = retry
+        runCatching { tts?.stop() }
+        runCatching { tts?.shutdown() }
+        tts = null
+        isReady = false
+        initializing = false
+        activeLocale = null
+        if (::appContext.isInitialized) startEngine(appContext)
+    }
+
+    private fun applyLanguage(engine: TextToSpeech, language: DetectedSpeechLang): DetectedSpeechLang {
+        val requested = when (language) {
+            DetectedSpeechLang.POLISH ->
+                if (isPolishAvailable) DetectedSpeechLang.POLISH else DetectedSpeechLang.ENGLISH
+            DetectedSpeechLang.ENGLISH ->
+                if (isEnglishAvailable) DetectedSpeechLang.ENGLISH else {
+                    if (isPolishAvailable) DetectedSpeechLang.POLISH else DetectedSpeechLang.ENGLISH
+                }
+        }
+        val locale = when (requested) {
+            DetectedSpeechLang.POLISH -> polishLocale
+            DetectedSpeechLang.ENGLISH -> englishLocale
+        }
+        if (activeLocale != locale) {
+            val result = engine.setLanguage(locale)
+            DriveSafeLog.call("Speech.applyLanguage", "locale=$locale result=$result")
+            if (result != TextToSpeech.LANG_MISSING_DATA && result != TextToSpeech.LANG_NOT_SUPPORTED) {
+                activeLocale = locale
+            }
+        }
+        return requested
+    }
+
+    private fun isLanguageSupported(engine: TextToSpeech, locale: Locale): Boolean {
+        val result = engine.isLanguageAvailable(locale)
+        return result >= TextToSpeech.LANG_AVAILABLE
     }
 
     private fun requestFocus() {
+        if (!::audio.isInitialized) return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val request = focus ?: AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
                 .setAudioAttributes(attrs)
-                .setOnAudioFocusChangeListener { }
+                .setOnAudioFocusChangeListener { change ->
+                    DriveSafeLog.call("Speech.audioFocusChange", "change=$change")
+                    focusGranted = change == AudioManager.AUDIOFOCUS_GAIN ||
+                        change == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT ||
+                        change == AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK
+                }
+                .setAcceptsDelayedFocusGain(true)
                 .build()
                 .also { focus = it }
-            audio.requestAudioFocus(request)
+            val result = audio.requestAudioFocus(request)
+            focusGranted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+            DriveSafeLog.call("Speech.requestFocus", "result=$result")
         }
     }
 
     private fun abandonFocus() {
         if (::audio.isInitialized && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             focus?.let { audio.abandonAudioFocusRequest(it) }
+            focus = null
+            focusGranted = false
         }
     }
 
     private fun prefs(context: Context) =
         context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private data class PendingUtterance(
+        val text: String,
+        val queue: Boolean,
+        val language: DetectedSpeechLang
+    )
 }

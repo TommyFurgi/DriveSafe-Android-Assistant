@@ -5,6 +5,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="com.google.android.gms.permission.ACTIVITY_RECOGNITION" />
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
 
     <queries>
         <intent>
@@ -49,6 +54,31 @@
             android:exported="false"
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="false" />
+
+        <receiver
+            android:name=".detection.VehicleTransitionReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".detection.ExitTimeoutReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".detection.DriveModePromptReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.example.drivesafeassistant.action.PROMPT_ENABLE_DRIVE_MODE" />
+                <action android:name="com.example.drivesafeassistant.action.PROMPT_DECLINE_DRIVE_MODE" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".detection.BootCompletedReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
     </application>
 
 </manifest>

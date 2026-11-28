@@ -14,6 +14,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.example.drivesafeassistant.MainActivity
 import com.example.drivesafeassistant.R
+import com.example.drivesafeassistant.utils.DetectedSpeechLang
 import com.example.drivesafeassistant.utils.DriveSafeLog
 import com.example.drivesafeassistant.utils.Speech
 
@@ -39,10 +40,13 @@ class DriveModeSpeechService : Service() {
             }
             ACTION_SPEAK -> {
                 promoteToForeground()
-                Speech.ensure(this)
-                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
-                if (text.isNotEmpty() && Speech.isDriveModeOn(this)) {
-                    Speech.speak(text, queue = true)
+                Speech.ensure(this) {
+                    val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                    val language = intent.getStringExtra(EXTRA_LANG)
+                        ?.let { raw -> DetectedSpeechLang.entries.firstOrNull { it.name == raw } }
+                    if (text.isNotEmpty() && Speech.isDriveModeOn(this)) {
+                        Speech.speak(text, queue = true, language = language)
+                    }
                 }
             }
             else -> {
@@ -109,30 +113,32 @@ class DriveModeSpeechService : Service() {
         private const val CHANNEL_ID = "drive_mode_speech"
         private const val NOTIFICATION_ID = 1001
         private const val EXTRA_TEXT = "extra_text"
+        private const val EXTRA_LANG = "extra_lang"
         const val ACTION_STOP = "com.example.drivesafeassistant.action.STOP_DRIVE_MODE"
         const val ACTION_SPEAK = "com.example.drivesafeassistant.action.SPEAK"
 
         fun start(context: Context) {
-            DriveSafeLog.call("DriveModeSpeech.start")
+            ensureRunning(context)
+        }
+
+        fun ensureRunning(context: Context) {
+            DriveSafeLog.call("DriveModeSpeech.ensureRunning")
             runCatching {
-                ContextCompat.startForegroundService(context, Intent(context, DriveModeSpeechService::class.java))
+                ContextCompat.startForegroundService(
+                    context.applicationContext,
+                    Intent(context.applicationContext, DriveModeSpeechService::class.java)
+                )
+            }.onFailure {
+                DriveSafeLog.call("DriveModeSpeech.ensureRunning", "failed: ${it.message}")
             }
         }
 
-        fun speak(context: Context, text: String) {
-            DriveSafeLog.call("DriveModeSpeech.speak", text)
+        fun speak(context: Context, text: String, language: DetectedSpeechLang? = null) {
+            DriveSafeLog.call("DriveModeSpeech.speak", "lang=$language text=$text")
             if (text.isBlank()) return
-            runCatching {
-                ContextCompat.startForegroundService(
-                    context,
-                    Intent(context, DriveModeSpeechService::class.java)
-                        .setAction(ACTION_SPEAK)
-                        .putExtra(EXTRA_TEXT, text)
-                )
-            }.onFailure {
-                Speech.ensure(context)
-                Speech.speak(text, queue = true)
-            }
+            ensureRunning(context)
+            Speech.ensure(context.applicationContext)
+            Speech.speak(text, queue = true, language = language)
         }
 
         fun stop(context: Context) {

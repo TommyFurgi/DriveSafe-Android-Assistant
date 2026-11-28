@@ -5,4 +5,10 @@
     <string name="drive_mode_notification_title">Drive Mode active</string>
     <string name="drive_mode_notification_text">Reading new notifications aloud in English</string>
     <string name="drive_mode_stop">Stop</string>
+    <string name="drive_prompt_channel_name">Drive Mode prompt</string>
+    <string name="drive_prompt_channel_description">Asks whether to turn on reading notifications aloud when a car trip is detected</string>
+    <string name="drive_prompt_title">Start Drive Mode?</string>
+    <string name="drive_prompt_text">Car or driving detected. Enable reading notifications aloud with TTS?</string>
+    <string name="drive_prompt_enable">Enable</string>
+    <string name="drive_prompt_decline">Not now</string>
 </resources>

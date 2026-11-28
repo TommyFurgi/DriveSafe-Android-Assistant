@@ -1,0 +1,386 @@
+package com.example.drivesafeassistant.detection
+
+import android.Manifest
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.app.UiModeManager
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import com.example.drivesafeassistant.services.DriveModeSpeechService
+import com.example.drivesafeassistant.services.NotificationReaderService
+import com.example.drivesafeassistant.utils.DrivePrefs
+import com.example.drivesafeassistant.utils.DriveSafeLog
+import com.example.drivesafeassistant.utils.Speech
+import com.google.android.gms.location.ActivityRecognition
+import com.google.android.gms.location.ActivityTransition
+import com.google.android.gms.location.ActivityTransitionRequest
+import com.google.android.gms.location.DetectedActivity
+
+object VehicleDetectionController {
+
+    const val ACTION_STATE_CHANGED = "com.example.drivesafeassistant.action.VEHICLE_STATE_CHANGED"
+    private const val EXIT_ALARM_REQUEST = 42
+    private const val TRANSITION_REQUEST = 43
+
+    @Volatile
+    private var carSignalsRegistered = false
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    fun hasActivityPermission(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    fun start(context: Context) {
+        val app = context.applicationContext
+        if (!DrivePrefs.isAutoDetectEnabled(app)) {
+            DriveSafeLog.call("VehicleDetection.start", "auto detect off — unregistering")
+            stop(app)
+            return
+        }
+
+        registerCarSignalReceiver(app)
+        syncCarMode(app)
+
+        if (!hasActivityPermission(app)) {
+            DriveSafeLog.call("VehicleDetection.start", "missing ACTIVITY_RECOGNITION")
+            maybePrompt(app, "start without activity permission")
+            notifyStateChanged(app)
+            return
+        }
+
+        val request = ActivityTransitionRequest(
+            listOf(
+                ActivityTransition.Builder()
+                    .setActivityType(DetectedActivity.IN_VEHICLE)
+                    .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_ENTER)
+                    .build(),
+                ActivityTransition.Builder()
+                    .setActivityType(DetectedActivity.IN_VEHICLE)
+                    .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_EXIT)
+                    .build()
+            )
+        )
+
+        ActivityRecognition.getClient(app)
+            .requestActivityTransitionUpdates(request, transitionPendingIntent(app))
+            .addOnSuccessListener {
+                DriveSafeLog.call("VehicleDetection.start", "transitions registered")
+                refreshSignals(app)
+            }
+            .addOnFailureListener { error ->
+                DriveSafeLog.call("VehicleDetection.start", "failed: ${error.message}")
+                refreshSignals(app)
+            }
+    }
+
+    fun stop(context: Context) {
+        val app = context.applicationContext
+        ActivityRecognition.getClient(app)
+            .removeActivityTransitionUpdates(transitionPendingIntent(app))
+            .addOnSuccessListener {
+                DriveSafeLog.call("VehicleDetection.stop", "transitions removed")
+            }
+            .addOnFailureListener { error ->
+                DriveSafeLog.call("VehicleDetection.stop", "failed: ${error.message}")
+            }
+        unregisterCarSignalReceiver(app)
+        cancelExitTimeout(app)
+        DriveModePromptNotifier.dismiss(app)
+    }
+
+    fun onVehicleEnter(context: Context) {
+        val app = context.applicationContext
+        DriveSafeLog.call("VehicleDetection.onVehicleEnter")
+        cancelExitTimeout(app)
+        DrivePrefs.setInVehicle(app, true)
+        DrivePrefs.setPendingExitDisableAt(app, 0L)
+        maybePrompt(app, "in_vehicle enter")
+        notifyStateChanged(app)
+    }
+
+    fun onVehicleExit(context: Context) {
+        val app = context.applicationContext
+        DriveSafeLog.call("VehicleDetection.onVehicleExit")
+        DrivePrefs.setInVehicle(app, false)
+        onDrivingSignalLost(app, "in_vehicle exit")
+    }
+
+    fun onCarBluetoothChanged(context: Context, connected: Boolean) {
+        val app = context.applicationContext
+        DrivePrefs.setCarBluetoothConnected(app, connected)
+        DriveSafeLog.call("VehicleDetection.onCarBluetoothChanged", "connected=$connected")
+        if (connected) {
+            cancelExitTimeout(app)
+            DrivePrefs.setPendingExitDisableAt(app, 0L)
+            maybePrompt(app, "car bluetooth")
+            notifyStateChanged(app)
+        } else {
+            onDrivingSignalLost(app, "car bluetooth lost")
+        }
+    }
+
+    fun onCarModeChanged(context: Context, active: Boolean) {
+        val app = context.applicationContext
+        DrivePrefs.setCarModeActive(app, active)
+        DriveSafeLog.call("VehicleDetection.onCarModeChanged", "active=$active")
+        if (active) {
+            cancelExitTimeout(app)
+            DrivePrefs.setPendingExitDisableAt(app, 0L)
+            maybePrompt(app, "car mode")
+            notifyStateChanged(app)
+        } else {
+            onDrivingSignalLost(app, "car mode exit")
+        }
+    }
+
+    fun onExitTimeoutFired(context: Context) {
+        val app = context.applicationContext
+        DriveSafeLog.call("VehicleDetection.onExitTimeoutFired", "driving=${isDrivingLikely(app)}")
+        DrivePrefs.setPendingExitDisableAt(app, 0L)
+        if (DrivePrefs.isExitTimeoutManual(app)) return
+        if (isDrivingLikely(app)) return
+        DrivePrefs.setPromptDeclinedUntilExit(app, false)
+        DriveModePromptNotifier.dismiss(app)
+        if (Speech.isDriveModeOn(app)) {
+            disableDriveMode(app, speak = true, reason = "exit timeout")
+        }
+        notifyStateChanged(app)
+    }
+
+    fun onPromptEnable(context: Context) {
+        val app = context.applicationContext
+        DrivePrefs.setPromptDeclinedUntilExit(app, false)
+        DriveModePromptNotifier.dismiss(app)
+        enableDriveMode(app, speak = true, reason = "prompt enable")
+        if (isDrivingLikely(app)) cancelExitTimeout(app) else scheduleExitTimeout(app)
+        notifyStateChanged(app)
+    }
+
+    fun onPromptDecline(context: Context) {
+        val app = context.applicationContext
+        DrivePrefs.setPromptDeclinedUntilExit(app, true)
+        DriveModePromptNotifier.dismiss(app)
+        notifyStateChanged(app)
+    }
+
+    fun onManualToggle(context: Context, active: Boolean) {
+        val app = context.applicationContext
+        DriveModePromptNotifier.dismiss(app)
+        if (active) {
+            DrivePrefs.setPromptDeclinedUntilExit(app, false)
+            enableDriveMode(app, speak = true, reason = "manual on")
+            if (isDrivingLikely(app)) {
+                cancelExitTimeout(app)
+            } else {
+                scheduleExitTimeout(app)
+            }
+        } else {
+            cancelExitTimeout(app)
+            if (isDrivingLikely(app) && DrivePrefs.isAutoDetectEnabled(app)) {
+                DrivePrefs.setPromptDeclinedUntilExit(app, true)
+            }
+            disableDriveMode(app, speak = true, reason = "manual off")
+        }
+        notifyStateChanged(app)
+    }
+
+    fun onExitTimeoutSettingChanged(context: Context) {
+        val app = context.applicationContext
+        if (DrivePrefs.isExitTimeoutManual(app)) {
+            cancelExitTimeout(app)
+            notifyStateChanged(app)
+            return
+        }
+        if (!isDrivingLikely(app) && Speech.isDriveModeOn(app)) {
+            scheduleExitTimeout(app)
+        }
+        notifyStateChanged(app)
+    }
+
+    fun refreshSignals(context: Context) {
+        val app = context.applicationContext
+        syncCarMode(app)
+        val carBt = CarBluetoothDetector.isLikelyCarConnected(app)
+        DrivePrefs.setCarBluetoothConnected(app, carBt)
+        if (isDrivingLikely(app)) {
+            maybePrompt(app, "refresh")
+        }
+        notifyStateChanged(app)
+    }
+
+    fun statusLabel(context: Context): String {
+        val pendingAt = DrivePrefs.pendingExitDisableAt(context)
+        return when {
+            !DrivePrefs.isAutoDetectEnabled(context) -> "Auto-detect off"
+            DrivePrefs.isPromptPending(context) -> "Car detected · waiting for your confirmation"
+            pendingAt > 0L && !isDrivingLikely(context) && Speech.isDriveModeOn(context) -> {
+                val remainingMin = ((pendingAt - System.currentTimeMillis())
+                    .coerceAtLeast(0L) / 60_000L).toInt() + 1
+                "Not in a car · Drive Mode turns off in ~${remainingMin} min"
+            }
+            DrivePrefs.isExitTimeoutManual(context) && Speech.isDriveModeOn(context) &&
+                !isDrivingLikely(context) ->
+                "Drive Mode on · turn it off yourself (Manual)"
+            !isDrivingLikely(context) -> "Listening for car / driving…"
+            DrivePrefs.isPromptDeclinedUntilExit(context) -> "Car detected · Drive Mode skipped for this trip"
+            else -> {
+                val bits = buildList {
+                    if (DrivePrefs.isCarBluetoothConnected(context)) add("car Bluetooth")
+                    if (DrivePrefs.isCarModeActive(context)) add("car mode")
+                    if (DrivePrefs.isInVehicle(context)) add("in vehicle")
+                }.joinToString(" · ")
+                "Car detected" + if (bits.isNotEmpty()) " · $bits" else ""
+            }
+        }
+    }
+
+    private fun onDrivingSignalLost(context: Context, reason: String) {
+        DriveSafeLog.call("VehicleDetection.onDrivingSignalLost", reason)
+        if (isDrivingLikely(context)) {
+            notifyStateChanged(context)
+            return
+        }
+        DrivePrefs.setPromptDeclinedUntilExit(context, false)
+        DriveModePromptNotifier.dismiss(context)
+        if (Speech.isDriveModeOn(context)) {
+            scheduleExitTimeout(context)
+        }
+        notifyStateChanged(context)
+    }
+
+    private fun maybePrompt(context: Context, reason: String) {
+        if (!DrivePrefs.isAutoDetectEnabled(context)) return
+        if (!isDrivingLikely(context)) return
+        if (Speech.isDriveModeOn(context)) return
+        if (DrivePrefs.isPromptDeclinedUntilExit(context)) return
+        if (DrivePrefs.isPromptPending(context)) return
+        DriveModePromptNotifier.show(context, reason)
+    }
+
+    private fun isDrivingLikely(context: Context): Boolean {
+        return DrivePrefs.isInVehicle(context) ||
+            DrivePrefs.isCarBluetoothConnected(context) ||
+            DrivePrefs.isCarModeActive(context)
+    }
+
+    private fun syncCarMode(context: Context) {
+        val uiMode = context.getSystemService(UiModeManager::class.java)
+        val active = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
+        DrivePrefs.setCarModeActive(context, active)
+    }
+
+    private fun registerCarSignalReceiver(context: Context) {
+        if (carSignalsRegistered) return
+        val filter = IntentFilter().apply {
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(android.bluetooth.BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(UiModeManager.ACTION_ENTER_CAR_MODE)
+            addAction(UiModeManager.ACTION_EXIT_CAR_MODE)
+        }
+        ContextCompat.registerReceiver(
+            context,
+            CarSignalReceiver,
+            filter,
+            ContextCompat.RECEIVER_EXPORTED
+        )
+        carSignalsRegistered = true
+        DriveSafeLog.call("VehicleDetection.registerCarSignalReceiver")
+    }
+
+    private fun unregisterCarSignalReceiver(context: Context) {
+        if (!carSignalsRegistered) return
+        runCatching { context.unregisterReceiver(CarSignalReceiver) }
+        carSignalsRegistered = false
+    }
+
+    private fun scheduleExitTimeout(context: Context) {
+        if (DrivePrefs.isExitTimeoutManual(context)) {
+            cancelExitTimeout(context)
+            DriveSafeLog.call("VehicleDetection.scheduleExitTimeout", "manual — skip")
+            return
+        }
+        val minutes = DrivePrefs.exitTimeoutMinutes(context).coerceAtLeast(1)
+        val triggerAt = System.currentTimeMillis() + minutes * 60_000L
+        DrivePrefs.setPendingExitDisableAt(context, triggerAt)
+
+        val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+        val pi = exitTimeoutPendingIntent(context)
+        val elapsed = SystemClock.elapsedRealtime() + minutes * 60_000L
+        DriveSafeLog.call("VehicleDetection.scheduleExitTimeout", "minutes=$minutes")
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            alarm.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, elapsed, pi)
+        } else {
+            @Suppress("DEPRECATION")
+            alarm.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, elapsed, pi)
+        }
+    }
+
+    private fun cancelExitTimeout(context: Context) {
+        DrivePrefs.setPendingExitDisableAt(context, 0L)
+        val alarm = context.getSystemService(AlarmManager::class.java) ?: return
+        alarm.cancel(exitTimeoutPendingIntent(context))
+        DriveSafeLog.call("VehicleDetection.cancelExitTimeout")
+    }
+
+    private fun enableDriveMode(context: Context, speak: Boolean, reason: String) {
+        DriveSafeLog.call("VehicleDetection.enableDriveMode", reason)
+        NotificationReaderService.ensureBound(context)
+        Speech.setDriveMode(context, true)
+        DriveModeSpeechService.start(context)
+        Speech.ensureFresh(context) {
+            if (speak) Speech.speak("Drive mode enabled.")
+        }
+    }
+
+    private fun disableDriveMode(context: Context, speak: Boolean, reason: String) {
+        DriveSafeLog.call("VehicleDetection.disableDriveMode", reason)
+        Speech.setDriveMode(context, false)
+        DriveModeSpeechService.stop(context)
+        if (speak) {
+            Speech.ensure(context) {
+                Speech.speak("Drive mode disabled.")
+            }
+            mainHandler.postDelayed({ Speech.shutdown() }, 1500)
+        } else {
+            Speech.shutdown()
+        }
+    }
+
+    private fun notifyStateChanged(context: Context) {
+        context.sendBroadcast(Intent(ACTION_STATE_CHANGED).setPackage(context.packageName))
+    }
+
+    private fun transitionPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, VehicleTransitionReceiver::class.java)
+        return PendingIntent.getBroadcast(
+            context,
+            TRANSITION_REQUEST,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+    }
+
+    private fun exitTimeoutPendingIntent(context: Context): PendingIntent {
+        val intent = Intent(context, ExitTimeoutReceiver::class.java)
+        return PendingIntent.getBroadcast(
+            context,
+            EXIT_ALARM_REQUEST,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+}
