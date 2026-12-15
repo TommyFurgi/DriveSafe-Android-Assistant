@@ -18,6 +18,9 @@ import com.example.drivesafeassistant.utils.Speech
 
 class NotificationReaderService : NotificationListenerService() {
 
+    /** key → last spoken content fingerprint (avoids re-reading Spotify/media updates). */
+    private val spokenByKey = LinkedHashMap<String, String>(64, 0.75f, true)
+
     override fun onListenerConnected() {
         super.onListenerConnected()
         isConnected = true
@@ -33,25 +36,62 @@ class NotificationReaderService : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        synchronized(spokenByKey) {
+            spokenByKey.remove(sbn.key)
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         DriveSafeLog.call(
             "NotificationReader.onNotificationPosted",
-            "pkg=${sbn.packageName} id=${sbn.id}"
+            "pkg=${sbn.packageName} id=${sbn.id} key=${sbn.key}"
         )
 
         if (!Speech.isDriveModeOn(this)) return
         if (sbn.packageName == packageName) return
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (isMediaOrTransport(sbn)) {
+            DriveSafeLog.call("NotificationReader.skipMedia", "pkg=${sbn.packageName}")
+            return
+        }
 
         val since = Speech.driveModeSince(this)
         if (since > 0L && sbn.postTime + 2_000L < since) return
 
         val spoken = spokenText(sbn) ?: return
+        if (!markIfNew(sbn.key, spoken.text)) {
+            DriveSafeLog.call("NotificationReader.skipDuplicate", "key=${sbn.key}")
+            return
+        }
+
         DriveSafeLog.call("NotificationReader.forward", "lang=${spoken.language} text=${spoken.text}")
-        DriveModeSpeechService.ensureRunning(this)
-        Speech.ensure(this) {
-            Speech.speak(spoken.text, queue = true, language = spoken.language)
+        DriveModeSpeechService.speak(this, spoken.text, spoken.language)
+    }
+
+    private fun isMediaOrTransport(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification
+        if (n.category == Notification.CATEGORY_TRANSPORT) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            val template = n.extras.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+            if (template.contains("MediaStyle", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun markIfNew(key: String, content: String): Boolean {
+        synchronized(spokenByKey) {
+            if (spokenByKey[key] == content) return false
+            spokenByKey[key] = content
+            while (spokenByKey.size > MAX_SPOKEN_KEYS) {
+                val oldest = spokenByKey.entries.iterator()
+                if (!oldest.hasNext()) break
+                oldest.next()
+                oldest.remove()
+            }
+            return true
         }
     }
 
@@ -92,6 +132,7 @@ class NotificationReaderService : NotificationListenerService() {
 
     companion object {
         private const val REBIND_RETRY_MS = 1500L
+        private const val MAX_SPOKEN_KEYS = 100
 
         @Volatile
         var isConnected: Boolean = false

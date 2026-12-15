@@ -32,7 +32,7 @@ object Speech : TextToSpeech.OnInitListener {
     private lateinit var audio: AudioManager
     private var tts: TextToSpeech? = null
     private var focus: AudioFocusRequest? = null
-    private var readyCallback: (() -> Unit)? = null
+    private val readyCallbacks = ArrayDeque<() -> Unit>()
     private var activeLocale: Locale? = null
     private var initializing = false
     private var retryAfterRecreate: PendingUtterance? = null
@@ -75,7 +75,8 @@ object Speech : TextToSpeech.OnInitListener {
             audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
         }
         if (onReady != null) {
-            if (isReady) onReady() else readyCallback = onReady
+            if (isReady && tts != null) onReady()
+            else readyCallbacks.add(onReady)
         }
         if (isReady && tts != null) return
         if (initializing) return
@@ -89,7 +90,7 @@ object Speech : TextToSpeech.OnInitListener {
             return
         }
         DriveSafeLog.call("Speech.ensureFresh")
-        if (onReady != null) readyCallback = onReady
+        if (onReady != null) readyCallbacks.add(onReady)
         recreateEngine(retry = null)
     }
 
@@ -190,8 +191,10 @@ object Speech : TextToSpeech.OnInitListener {
         queued.forEachIndexed { index, item ->
             say(engine, item.text, queue = recreate != null || index > 0 || item.queue, item.language)
         }
-        readyCallback?.invoke()
-        readyCallback = null
+        val callbacks = ArrayList<() -> Unit>(readyCallbacks.size).also {
+            while (readyCallbacks.isNotEmpty()) it.add(readyCallbacks.removeFirst())
+        }
+        callbacks.forEach { runCatching { it.invoke() } }
     }
 
     private val initTimeout = Runnable {

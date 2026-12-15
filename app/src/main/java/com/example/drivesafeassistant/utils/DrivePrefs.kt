@@ -7,12 +7,16 @@ object DrivePrefs {
     private const val KEY_AUTO_DETECT = "auto_detect_enabled"
     private const val KEY_EXIT_TIMEOUT_MIN = "exit_timeout_minutes"
     private const val KEY_IN_VEHICLE = "in_vehicle"
+    private const val KEY_IN_VEHICLE_SINCE = "in_vehicle_since"
     private const val KEY_PROMPT_DECLINED = "prompt_declined_until_exit"
     private const val KEY_PROMPT_PENDING = "prompt_pending"
     private const val KEY_CAR_BT_CONNECTED = "car_bt_connected"
     private const val KEY_CAR_MODE = "car_mode_active"
     private const val KEY_PENDING_EXIT_AT = "pending_exit_disable_at"
     private const val KEY_TTS_LANGUAGE = "tts_language_preference"
+    private const val KEY_PENDING_BT_ADDRESS = "pending_bt_address"
+    private const val KEY_PENDING_BT_NAME = "pending_bt_name"
+    private const val KEY_SESSION_BT_TRUSTED = "session_bt_trusted"
 
     const val EXIT_TIMEOUT_MANUAL = 0
     const val DEFAULT_EXIT_TIMEOUT_MINUTES = 5
@@ -45,9 +49,15 @@ object DrivePrefs {
     fun isInVehicle(context: Context) =
         prefs(context).getBoolean(KEY_IN_VEHICLE, false)
 
+    fun inVehicleSince(context: Context) =
+        prefs(context).getLong(KEY_IN_VEHICLE_SINCE, 0L)
+
     fun setInVehicle(context: Context, inVehicle: Boolean) {
         DriveSafeLog.call("DrivePrefs.setInVehicle", "inVehicle=$inVehicle")
-        prefs(context).edit().putBoolean(KEY_IN_VEHICLE, inVehicle).apply()
+        prefs(context).edit()
+            .putBoolean(KEY_IN_VEHICLE, inVehicle)
+            .putLong(KEY_IN_VEHICLE_SINCE, if (inVehicle) System.currentTimeMillis() else 0L)
+            .apply()
     }
 
     fun isPromptDeclinedUntilExit(context: Context) =
@@ -94,6 +104,35 @@ object DrivePrefs {
     fun setTtsLanguagePreference(context: Context, preference: TtsLanguagePreference) {
         DriveSafeLog.call("DrivePrefs.setTtsLanguagePreference", preference.name)
         prefs(context).edit().putString(KEY_TTS_LANGUAGE, preference.name).apply()
+    }
+
+    fun pendingBluetoothAddress(context: Context) =
+        prefs(context).getString(KEY_PENDING_BT_ADDRESS, null)
+
+    fun pendingBluetoothName(context: Context) =
+        prefs(context).getString(KEY_PENDING_BT_NAME, null)
+
+    fun setPendingBluetooth(context: Context, address: String?, name: String?) {
+        prefs(context).edit()
+            .putString(KEY_PENDING_BT_ADDRESS, address)
+            .putString(KEY_PENDING_BT_NAME, name)
+            .apply()
+    }
+
+    fun sessionTrustedBluetoothAddresses(context: Context): Set<String> {
+        val raw = prefs(context).getString(KEY_SESSION_BT_TRUSTED, "").orEmpty()
+        if (raw.isBlank()) return emptySet()
+        return raw.split(',').map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
+    }
+
+    fun addSessionTrustedBluetooth(context: Context, address: String) {
+        val next = sessionTrustedBluetoothAddresses(context) + address.trim().uppercase()
+        prefs(context).edit().putString(KEY_SESSION_BT_TRUSTED, next.joinToString(",")).apply()
+    }
+
+    fun removeSessionTrustedBluetooth(context: Context, address: String) {
+        val next = sessionTrustedBluetoothAddresses(context) - address.trim().uppercase()
+        prefs(context).edit().putString(KEY_SESSION_BT_TRUSTED, next.joinToString(",")).apply()
     }
 
     private fun prefs(context: Context) =

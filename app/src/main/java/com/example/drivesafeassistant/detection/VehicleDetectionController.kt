@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.app.UiModeManager
+import android.bluetooth.BluetoothDevice
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -16,6 +17,8 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.example.drivesafeassistant.services.DriveModeSpeechService
 import com.example.drivesafeassistant.services.NotificationReaderService
+import com.example.drivesafeassistant.utils.BluetoothDeviceChoice
+import com.example.drivesafeassistant.utils.BluetoothDeviceMemory
 import com.example.drivesafeassistant.utils.DrivePrefs
 import com.example.drivesafeassistant.utils.DriveSafeLog
 import com.example.drivesafeassistant.utils.Speech
@@ -29,6 +32,14 @@ object VehicleDetectionController {
     const val ACTION_STATE_CHANGED = "com.example.drivesafeassistant.action.VEHICLE_STATE_CHANGED"
     private const val EXIT_ALARM_REQUEST = 42
     private const val TRANSITION_REQUEST = 43
+    private const val IN_VEHICLE_STALE_MS = 15 * 60_000L
+
+    private val NON_VEHICLE_ACTIVITY_TYPES = intArrayOf(
+        DetectedActivity.STILL,
+        DetectedActivity.WALKING,
+        DetectedActivity.ON_FOOT,
+        DetectedActivity.RUNNING
+    )
 
     @Volatile
     private var carSignalsRegistered = false
@@ -61,18 +72,30 @@ object VehicleDetectionController {
             return
         }
 
-        val request = ActivityTransitionRequest(
-            listOf(
+
+        val transitions = buildList {
+            add(
                 ActivityTransition.Builder()
                     .setActivityType(DetectedActivity.IN_VEHICLE)
                     .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_ENTER)
-                    .build(),
+                    .build()
+            )
+            add(
                 ActivityTransition.Builder()
                     .setActivityType(DetectedActivity.IN_VEHICLE)
                     .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_EXIT)
                     .build()
             )
-        )
+            for (type in NON_VEHICLE_ACTIVITY_TYPES) {
+                add(
+                    ActivityTransition.Builder()
+                        .setActivityType(type)
+                        .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_ENTER)
+                        .build()
+                )
+            }
+        }
+        val request = ActivityTransitionRequest(transitions)
 
         ActivityRecognition.getClient(app)
             .requestActivityTransitionUpdates(request, transitionPendingIntent(app))
@@ -118,18 +141,94 @@ object VehicleDetectionController {
         onDrivingSignalLost(app, "in_vehicle exit")
     }
 
-    fun onCarBluetoothChanged(context: Context, connected: Boolean) {
+    fun onNonVehicleActivity(context: Context, activityType: Int) {
         val app = context.applicationContext
-        DrivePrefs.setCarBluetoothConnected(app, connected)
-        DriveSafeLog.call("VehicleDetection.onCarBluetoothChanged", "connected=$connected")
-        if (connected) {
-            cancelExitTimeout(app)
-            DrivePrefs.setPendingExitDisableAt(app, 0L)
-            maybePrompt(app, "car bluetooth")
-            notifyStateChanged(app)
-        } else {
-            onDrivingSignalLost(app, "car bluetooth lost")
+        if (!DrivePrefs.isInVehicle(app)) return
+        DriveSafeLog.call("VehicleDetection.onNonVehicleActivity", "type=$activityType")
+        DrivePrefs.setInVehicle(app, false)
+        onDrivingSignalLost(app, "left vehicle via activity=$activityType")
+    }
+
+    fun onBluetoothDeviceConnected(context: Context, device: BluetoothDevice) {
+        val app = context.applicationContext
+        if (!DrivePrefs.isAutoDetectEnabled(app)) return
+        val address = device.address ?: return
+        val name = CarBluetoothDetector.displayName(device)
+        when (BluetoothDeviceMemory.choice(app, address)) {
+            BluetoothDeviceChoice.SKIP -> {
+                DriveSafeLog.call("VehicleDetection.btConnected", "skip $name")
+                syncCarBluetooth(app)
+                notifyStateChanged(app)
+            }
+            BluetoothDeviceChoice.CAR -> {
+                DriveSafeLog.call("VehicleDetection.btConnected", "remembered car $name")
+                syncCarBluetooth(app)
+                cancelExitTimeout(app)
+                DrivePrefs.setPendingExitDisableAt(app, 0L)
+                if (!Speech.isDriveModeOn(app)) {
+                    enableDriveMode(app, speak = true, reason = "remembered car BT")
+                }
+                notifyStateChanged(app)
+            }
+            BluetoothDeviceChoice.UNKNOWN -> {
+                DriveSafeLog.call("VehicleDetection.btConnected", "ask $name")
+                syncCarBluetooth(app)
+                if (Speech.isDriveModeOn(app) || DrivePrefs.isPromptPending(app)) {
+                    notifyStateChanged(app)
+                    return
+                }
+                DriveModePromptNotifier.showForBluetooth(app, address, name)
+                notifyStateChanged(app)
+            }
         }
+    }
+
+    fun onBluetoothDeviceDisconnected(context: Context, device: BluetoothDevice) {
+        val app = context.applicationContext
+        val address = device.address ?: return
+        DrivePrefs.removeSessionTrustedBluetooth(app, address)
+        val wasCar = DrivePrefs.isCarBluetoothConnected(app)
+        syncCarBluetooth(app)
+        if (wasCar && !DrivePrefs.isCarBluetoothConnected(app)) {
+            onDrivingSignalLost(app, "car bluetooth lost")
+        } else {
+            notifyStateChanged(app)
+        }
+    }
+
+    fun onBluetoothPromptAlways(context: Context, address: String?, name: String?) {
+        val app = context.applicationContext
+        val addr = address ?: DrivePrefs.pendingBluetoothAddress(app) ?: return
+        val label = name ?: DrivePrefs.pendingBluetoothName(app)
+        BluetoothDeviceMemory.remember(app, addr, BluetoothDeviceChoice.CAR, label)
+        DrivePrefs.addSessionTrustedBluetooth(app, addr)
+        DriveModePromptNotifier.dismiss(app)
+        syncCarBluetooth(app)
+        cancelExitTimeout(app)
+        enableDriveMode(app, speak = true, reason = "bt always")
+        notifyStateChanged(app)
+    }
+
+    fun onBluetoothPromptEnableOnce(context: Context, address: String?, name: String?) {
+        val app = context.applicationContext
+        val addr = address ?: DrivePrefs.pendingBluetoothAddress(app) ?: return
+        DrivePrefs.addSessionTrustedBluetooth(app, addr)
+        DriveModePromptNotifier.dismiss(app)
+        syncCarBluetooth(app)
+        cancelExitTimeout(app)
+        enableDriveMode(app, speak = true, reason = "bt enable once")
+        notifyStateChanged(app)
+    }
+
+    fun onBluetoothPromptNever(context: Context, address: String?, name: String?) {
+        val app = context.applicationContext
+        val addr = address ?: DrivePrefs.pendingBluetoothAddress(app) ?: return
+        val label = name ?: DrivePrefs.pendingBluetoothName(app)
+        BluetoothDeviceMemory.remember(app, addr, BluetoothDeviceChoice.SKIP, label)
+        DrivePrefs.removeSessionTrustedBluetooth(app, addr)
+        DriveModePromptNotifier.dismiss(app)
+        syncCarBluetooth(app)
+        notifyStateChanged(app)
     }
 
     fun onCarModeChanged(context: Context, active: Boolean) {
@@ -213,8 +312,8 @@ object VehicleDetectionController {
     fun refreshSignals(context: Context) {
         val app = context.applicationContext
         syncCarMode(app)
-        val carBt = CarBluetoothDetector.isLikelyCarConnected(app)
-        DrivePrefs.setCarBluetoothConnected(app, carBt)
+        syncCarBluetooth(app)
+        clearStaleInVehicle(app, carBt = DrivePrefs.isCarBluetoothConnected(app))
         if (isDrivingLikely(app)) {
             maybePrompt(app, "refresh")
         }
@@ -276,10 +375,41 @@ object VehicleDetectionController {
             DrivePrefs.isCarModeActive(context)
     }
 
+    private fun clearStaleInVehicle(context: Context, carBt: Boolean) {
+        if (!DrivePrefs.isInVehicle(context)) return
+        if (carBt || DrivePrefs.isCarModeActive(context)) return
+        val since = DrivePrefs.inVehicleSince(context)
+        val age = if (since > 0L) System.currentTimeMillis() - since else Long.MAX_VALUE
+        if (age < IN_VEHICLE_STALE_MS) return
+        DriveSafeLog.call("VehicleDetection.clearStaleInVehicle", "ageMs=$age")
+        DrivePrefs.setInVehicle(context, false)
+        onDrivingSignalLost(context, "stale in_vehicle")
+    }
+
     private fun syncCarMode(context: Context) {
         val uiMode = context.getSystemService(UiModeManager::class.java)
         val active = uiMode?.currentModeType == Configuration.UI_MODE_TYPE_CAR
         DrivePrefs.setCarModeActive(context, active)
+    }
+
+    private fun syncCarBluetooth(context: Context) {
+        val connectedDevices = CarBluetoothDetector.connectedAudioDevices(context)
+            .map { it.address.uppercase() }
+            .toSet()
+        // Drop one-time trusts for devices that already disconnected.
+        DrivePrefs.sessionTrustedBluetoothAddresses(context)
+            .filter { it !in connectedDevices }
+            .forEach { DrivePrefs.removeSessionTrustedBluetooth(context, it) }
+
+        val remembered = CarBluetoothDetector.isRememberedCarConnected(context)
+        val sessionConnected = DrivePrefs.sessionTrustedBluetoothAddresses(context)
+            .any { it in connectedDevices }
+        val connected = remembered || sessionConnected
+        DrivePrefs.setCarBluetoothConnected(context, connected)
+        DriveSafeLog.call(
+            "VehicleDetection.syncCarBluetooth",
+            "remembered=$remembered session=$sessionConnected"
+        )
     }
 
     private fun registerCarSignalReceiver(context: Context) {
@@ -340,9 +470,11 @@ object VehicleDetectionController {
         DriveSafeLog.call("VehicleDetection.enableDriveMode", reason)
         NotificationReaderService.ensureBound(context)
         Speech.setDriveMode(context, true)
+        // Start FGS first, then speak through it — ensureFresh used to tear down a warm TTS
+        // on the first toggle and the first alerts were lost until the app was opened again.
         DriveModeSpeechService.start(context)
-        Speech.ensureFresh(context) {
-            if (speak) Speech.speak("Drive mode enabled.")
+        if (speak) {
+            DriveModeSpeechService.speak(context, "Drive mode enabled.")
         }
     }
 

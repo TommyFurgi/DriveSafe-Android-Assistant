@@ -69,6 +69,9 @@
             <intent-filter>
                 <action android:name="com.example.drivesafeassistant.action.PROMPT_ENABLE_DRIVE_MODE" />
                 <action android:name="com.example.drivesafeassistant.action.PROMPT_DECLINE_DRIVE_MODE" />
+                <action android:name="com.example.drivesafeassistant.action.PROMPT_BT_ALWAYS" />
+                <action android:name="com.example.drivesafeassistant.action.PROMPT_BT_ENABLE_ONCE" />
+                <action android:name="com.example.drivesafeassistant.action.PROMPT_BT_NEVER" />
             </intent-filter>
         </receiver>
 

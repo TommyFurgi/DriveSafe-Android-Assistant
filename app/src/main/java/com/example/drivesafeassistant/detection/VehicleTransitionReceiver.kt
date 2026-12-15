@@ -14,17 +14,32 @@ class VehicleTransitionReceiver : BroadcastReceiver() {
         val result = ActivityTransitionResult.extractResult(intent) ?: return
 
         for (event in result.transitionEvents) {
-            if (event.activityType != DetectedActivity.IN_VEHICLE) continue
             DriveSafeLog.call(
                 "VehicleTransitionReceiver",
                 "transition=${event.transitionType} type=${event.activityType}"
             )
-            when (event.transitionType) {
-                ActivityTransition.ACTIVITY_TRANSITION_ENTER ->
+            when {
+                event.activityType == DetectedActivity.IN_VEHICLE &&
+                    event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER ->
                     VehicleDetectionController.onVehicleEnter(context)
-                ActivityTransition.ACTIVITY_TRANSITION_EXIT ->
+
+                event.activityType == DetectedActivity.IN_VEHICLE &&
+                    event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_EXIT ->
                     VehicleDetectionController.onVehicleExit(context)
+
+                event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER &&
+                    event.activityType in NON_VEHICLE_CLEAR_TYPES ->
+                    VehicleDetectionController.onNonVehicleActivity(context, event.activityType)
             }
         }
+    }
+
+    companion object {
+        private val NON_VEHICLE_CLEAR_TYPES = setOf(
+            DetectedActivity.STILL,
+            DetectedActivity.WALKING,
+            DetectedActivity.ON_FOOT,
+            DetectedActivity.RUNNING
+        )
     }
 }

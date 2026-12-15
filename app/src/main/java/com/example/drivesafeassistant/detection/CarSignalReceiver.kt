@@ -1,7 +1,6 @@
 package com.example.drivesafeassistant.detection
 
 import android.app.UiModeManager
-import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -13,16 +12,21 @@ object CarSignalReceiver : BroadcastReceiver() {
         when (intent?.action) {
             BluetoothDevice.ACTION_ACL_CONNECTED -> {
                 val device = deviceFrom(intent) ?: return
-                if (!isLikelyCarDevice(device)) return
-                DriveSafeLog.call("CarSignalReceiver", "ACL_CONNECTED car-like device")
-                VehicleDetectionController.onCarBluetoothChanged(context, connected = true)
+                if (!CarBluetoothDetector.isAudioLike(device)) return
+                DriveSafeLog.call(
+                    "CarSignalReceiver",
+                    "ACL_CONNECTED ${device.address}"
+                )
+                VehicleDetectionController.onBluetoothDeviceConnected(context, device)
             }
             BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
                 val device = deviceFrom(intent) ?: return
-                if (!isLikelyCarDevice(device)) return
-                DriveSafeLog.call("CarSignalReceiver", "ACL_DISCONNECTED car-like device")
-                val stillConnected = CarBluetoothDetector.isLikelyCarConnected(context)
-                VehicleDetectionController.onCarBluetoothChanged(context, connected = stillConnected)
+                if (!CarBluetoothDetector.isAudioLike(device)) return
+                DriveSafeLog.call(
+                    "CarSignalReceiver",
+                    "ACL_DISCONNECTED ${device.address}"
+                )
+                VehicleDetectionController.onBluetoothDeviceDisconnected(context, device)
             }
             UiModeManager.ACTION_ENTER_CAR_MODE -> {
                 DriveSafeLog.call("CarSignalReceiver", "ENTER_CAR_MODE")
@@ -42,15 +46,5 @@ object CarSignalReceiver : BroadcastReceiver() {
             @Suppress("DEPRECATION")
             intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
         }
-    }
-
-    private fun isLikelyCarDevice(device: BluetoothDevice): Boolean {
-        val btClass = device.bluetoothClass ?: return true
-        val major = btClass.majorDeviceClass
-        if (major == BluetoothClass.Device.Major.AUDIO_VIDEO) return true
-        val deviceClass = btClass.deviceClass
-        return deviceClass == BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO ||
-            deviceClass == BluetoothClass.Device.AUDIO_VIDEO_HANDSFREE ||
-            deviceClass == BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET
     }
 }

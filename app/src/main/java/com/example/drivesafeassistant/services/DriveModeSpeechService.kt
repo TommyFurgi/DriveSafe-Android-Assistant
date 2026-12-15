@@ -40,11 +40,11 @@ class DriveModeSpeechService : Service() {
             }
             ACTION_SPEAK -> {
                 promoteToForeground()
+                val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
+                val language = intent.getStringExtra(EXTRA_LANG)
+                    ?.let { raw -> DetectedSpeechLang.entries.firstOrNull { it.name == raw } }
                 Speech.ensure(this) {
-                    val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
-                    val language = intent.getStringExtra(EXTRA_LANG)
-                        ?.let { raw -> DetectedSpeechLang.entries.firstOrNull { it.name == raw } }
-                    if (text.isNotEmpty() && Speech.isDriveModeOn(this)) {
+                    if (text.isNotEmpty() && Speech.isDriveModeOn(this@DriveModeSpeechService)) {
                         Speech.speak(text, queue = true, language = language)
                     }
                 }
@@ -136,9 +136,21 @@ class DriveModeSpeechService : Service() {
         fun speak(context: Context, text: String, language: DetectedSpeechLang? = null) {
             DriveSafeLog.call("DriveModeSpeech.speak", "lang=$language text=$text")
             if (text.isBlank()) return
-            ensureRunning(context)
-            Speech.ensure(context.applicationContext)
-            Speech.speak(text, queue = true, language = language)
+            val app = context.applicationContext
+            runCatching {
+                ContextCompat.startForegroundService(
+                    app,
+                    Intent(app, DriveModeSpeechService::class.java)
+                        .setAction(ACTION_SPEAK)
+                        .putExtra(EXTRA_TEXT, text)
+                        .putExtra(EXTRA_LANG, language?.name)
+                )
+            }.onFailure {
+                DriveSafeLog.call("DriveModeSpeech.speak", "failed: ${it.message}")
+                Speech.ensure(app) {
+                    Speech.speak(text, queue = true, language = language)
+                }
+            }
         }
 
         fun stop(context: Context) {
