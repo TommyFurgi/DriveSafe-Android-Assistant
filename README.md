@@ -10,25 +10,28 @@ The goal of this project is to create a context-aware native Android application
 ---
 
 ## 🔄 Latest Updates & Progress
-> *Here you can track the current development status and latest added features.*
 
 * **[2026-10-14]** – Project initialized, repository setup, and initial `README.md` configuration.
 * **[2026-10-30]** – Android project setup.
-* **[2026-11-07]** – Add an English TTS module that reads incoming notifications aloud, including when another app is open or the screen is locked.
+* **[2026-11-07]** – English TTS reading notifications in the background / locked screen.
+* **[2026-11-22]** – Drive Mode foreground service, notification listener hardening, Polish/English TTS.
+* **[2026-12-06]** – Auto car detection (Activity Recognition + car Bluetooth + car mode), enable prompt, exit timeout.
+* **[2026-12-15]** – Skip media notifications (Spotify etc.), dedupe by notification key, fix sticky `IN_VEHICLE` state, collapsible help texts in UI.
+* **[2026-12-15]** – Bluetooth prompt with Always / Enable / Never — remembers car vs headphones per device.
 
 ---
 
 ## ✨ Features
 
 ### 🟢 Must-Have Requirements
-1. **Vehicle Motion Detection (`Activity Recognition API`)**  
-   - Automatically detects when the user enters a vehicle using low-power system sensor fusion instead of continuous GPS tracking.
-2. **Background Operation (`Foreground Services`)**  
-   - Ensures the app runs reliably in the background with a persistent notification while monitoring motion and system events.
-3. **Notification Interception (`NotificationListenerService`)**  
-   - Listens to incoming system notifications from messaging apps and extracts text content securely.
-4. **Text-To-Speech Conversion (`TTS Engine`)**  
-   - Converts intercepted text messages into natural speech so the user can hear them without looking at the screen.
+1. **Vehicle Motion Detection (`Activity Recognition API`)** ✅  
+   - Detects driving via Activity Transitions; also uses car Bluetooth and Android car mode as extra signals.
+2. **Background Operation (`Foreground Services`)** ✅  
+   - Drive Mode stays alive with a persistent notification so TTS works with the app closed.
+3. **Notification Interception (`NotificationListenerService`)** ✅  
+   - Reads new notifications; skips media/transport updates and duplicate content.
+4. **Text-To-Speech Conversion (`TTS Engine`)** ✅  
+   - Local TTS with Auto / English / Polish language preference.
 
 ### 🟡 Nice-to-Have / Optional Features
 1. **Extended Activity Recognition**  
@@ -39,9 +42,9 @@ The goal of this project is to create a context-aware native Android application
 ---
 
 ## 🛠️ Technology Stack
-- **Language:** Kotlin
+- **Language:** Kotlin + Jetpack Compose
 - **Platform:** Android SDK
-- **Key APIs:** 
+- **Key APIs:**
   - `ActivityRecognition API` (Google Play Services)
   - `NotificationListenerService`
   - `TextToSpeech (TTS)`

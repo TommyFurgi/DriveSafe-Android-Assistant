@@ -10,10 +10,16 @@ import android.os.Looper
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationManagerCompat
+import com.example.drivesafeassistant.utils.DetectedSpeechLang
+import com.example.drivesafeassistant.utils.DrivePrefs
 import com.example.drivesafeassistant.utils.DriveSafeLog
+import com.example.drivesafeassistant.utils.LanguageDetector
 import com.example.drivesafeassistant.utils.Speech
 
 class NotificationReaderService : NotificationListenerService() {
+
+    /** key → last spoken content fingerprint (avoids re-reading Spotify/media updates). */
+    private val spokenByKey = LinkedHashMap<String, String>(64, 0.75f, true)
 
     override fun onListenerConnected() {
         super.onListenerConnected()
@@ -30,26 +36,66 @@ class NotificationReaderService : NotificationListenerService() {
         }
     }
 
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        if (sbn == null) return
+        synchronized(spokenByKey) {
+            spokenByKey.remove(sbn.key)
+        }
+    }
+
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
         DriveSafeLog.call(
             "NotificationReader.onNotificationPosted",
-            "pkg=${sbn.packageName} id=${sbn.id}"
+            "pkg=${sbn.packageName} id=${sbn.id} key=${sbn.key}"
         )
 
         if (!Speech.isDriveModeOn(this)) return
         if (sbn.packageName == packageName) return
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
+        if (isMediaOrTransport(sbn)) {
+            DriveSafeLog.call("NotificationReader.skipMedia", "pkg=${sbn.packageName}")
+            return
+        }
 
         val since = Speech.driveModeSince(this)
-        if (since > 0L && sbn.postTime < since) return
+        if (since > 0L && sbn.postTime + 2_000L < since) return
 
-        val text = spokenText(sbn) ?: return
-        DriveSafeLog.call("NotificationReader.forward", text)
-        DriveModeSpeechService.speak(this, text)
+        val spoken = spokenText(sbn) ?: return
+        if (!markIfNew(sbn.key, spoken.text)) {
+            DriveSafeLog.call("NotificationReader.skipDuplicate", "key=${sbn.key}")
+            return
+        }
+
+        DriveSafeLog.call("NotificationReader.forward", "lang=${spoken.language} text=${spoken.text}")
+        DriveModeSpeechService.speak(this, spoken.text, spoken.language)
     }
 
-    private fun spokenText(sbn: StatusBarNotification): String? {
+    private fun isMediaOrTransport(sbn: StatusBarNotification): Boolean {
+        val n = sbn.notification
+        if (n.category == Notification.CATEGORY_TRANSPORT) return true
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            val template = n.extras.getString(Notification.EXTRA_TEMPLATE).orEmpty()
+            if (template.contains("MediaStyle", ignoreCase = true)) return true
+        }
+        return false
+    }
+
+    private fun markIfNew(key: String, content: String): Boolean {
+        synchronized(spokenByKey) {
+            if (spokenByKey[key] == content) return false
+            spokenByKey[key] = content
+            while (spokenByKey.size > MAX_SPOKEN_KEYS) {
+                val oldest = spokenByKey.entries.iterator()
+                if (!oldest.hasNext()) break
+                oldest.next()
+                oldest.remove()
+            }
+            return true
+        }
+    }
+
+    private fun spokenText(sbn: StatusBarNotification): SpokenNotification? {
         val extras = sbn.notification.extras
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()?.trim().orEmpty()
         val body = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()?.trim().orEmpty()
@@ -60,16 +106,33 @@ class NotificationReaderService : NotificationListenerService() {
             packageManager.getApplicationLabel(packageManager.getApplicationInfo(sbn.packageName, 0)).toString()
         }.getOrDefault(sbn.packageName)
 
-        return buildString {
-            append("Notification from ")
-            append(app)
-            if (title.isNotEmpty()) append(". ").append(title)
-            if (body.isNotEmpty() && body != title) append(". ").append(body)
+        val content = buildString {
+            if (title.isNotEmpty()) append(title)
+            if (body.isNotEmpty() && body != title) {
+                if (isNotEmpty()) append(". ")
+                append(body)
+            }
         }
+        val language = LanguageDetector.resolve(
+            DrivePrefs.ttsLanguagePreference(this),
+            content.ifBlank { app }
+        )
+        val prefix = when (language) {
+            DetectedSpeechLang.POLISH -> "Powiadomienie z $app"
+            DetectedSpeechLang.ENGLISH -> "Notification from $app"
+        }
+        val text = if (content.isEmpty()) prefix else "$prefix. $content"
+        return SpokenNotification(text, language)
     }
+
+    private data class SpokenNotification(
+        val text: String,
+        val language: DetectedSpeechLang
+    )
 
     companion object {
         private const val REBIND_RETRY_MS = 1500L
+        private const val MAX_SPOKEN_KEYS = 100
 
         @Volatile
         var isConnected: Boolean = false
@@ -78,11 +141,6 @@ class NotificationReaderService : NotificationListenerService() {
         fun hasAccess(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
 
-        /**
-         * Access can stay ON in Settings while the system binding is dead
-         * (common after the app sits unused for hours). requestRebind first;
-         * if that fails, soft-toggle the component to force a new bind.
-         */
         fun ensureBound(context: Context) {
             val app = context.applicationContext
             val component = ComponentName(app, NotificationReaderService::class.java)
