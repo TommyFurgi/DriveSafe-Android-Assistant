@@ -44,9 +44,10 @@ class MainActivity : ComponentActivity() {
     private var hasNotificationAccess by mutableStateOf(false)
     private var isListenerConnected by mutableStateOf(false)
     private var autoDetectEnabled by mutableStateOf(true)
+    private var cyclingDetectEnabled by mutableStateOf(true)
     private var exitTimeoutMinutes by mutableIntStateOf(DrivePrefs.DEFAULT_EXIT_TIMEOUT_MINUTES)
     private var ttsLanguagePreference by mutableStateOf(TtsLanguagePreference.AUTO)
-    private var detectionStatus by mutableStateOf("Listening for car / driving…")
+    private var detectionStatus by mutableStateOf("Listening for car / cycling…")
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val requestPermissionLauncher = registerForActivityResult(
@@ -102,6 +103,7 @@ class MainActivity : ComponentActivity() {
                         hasNotificationAccess = hasNotificationAccess,
                         isListenerConnected = isListenerConnected,
                         autoDetectEnabled = autoDetectEnabled,
+                        cyclingDetectEnabled = cyclingDetectEnabled,
                         exitTimeoutMinutes = exitTimeoutMinutes,
                         ttsLanguagePreference = ttsLanguagePreference,
                         detectionStatus = detectionStatus,
@@ -130,6 +132,12 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 VehicleDetectionController.stop(this)
                             }
+                            refreshStatus()
+                        },
+                        onToggleCyclingDetect = { enabled ->
+                            DrivePrefs.setCyclingDetectEnabled(this, enabled)
+                            cyclingDetectEnabled = enabled
+                            if (autoDetectEnabled) VehicleDetectionController.start(this)
                             refreshStatus()
                         },
                         onExitTimeoutChange = { minutes ->
@@ -220,6 +228,7 @@ class MainActivity : ComponentActivity() {
         isListenerConnected = NotificationReaderService.isConnected
         isTtsReady = Speech.isReady
         autoDetectEnabled = DrivePrefs.isAutoDetectEnabled(this)
+        cyclingDetectEnabled = DrivePrefs.isCyclingDetectEnabled(this)
         exitTimeoutMinutes = DrivePrefs.exitTimeoutMinutes(this)
         ttsLanguagePreference = DrivePrefs.ttsLanguagePreference(this)
         detectionStatus = VehicleDetectionController.statusLabel(this)

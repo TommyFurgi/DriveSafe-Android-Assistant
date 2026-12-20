@@ -23,13 +23,18 @@ object DriveModePromptNotifier {
         DrivePrefs.setPendingBluetooth(app, null, null)
         DriveSafeLog.call("DriveModePromptNotifier.show", reason)
 
+        val cycling = reason.contains("bicycle", ignoreCase = true) ||
+            reason.contains("cycling", ignoreCase = true)
+        val body = app.getString(
+            if (cycling) R.string.drive_prompt_cycling_text else R.string.drive_prompt_text
+        )
+        val title = app.getString(
+            if (cycling) R.string.drive_prompt_cycling_title else R.string.drive_prompt_title
+        )
         val notification = baseBuilder(app)
-            .setContentTitle(app.getString(R.string.drive_prompt_title))
-            .setContentText(app.getString(R.string.drive_prompt_text))
-            .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText(app.getString(R.string.drive_prompt_text))
-            )
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .addAction(0, app.getString(R.string.drive_prompt_enable), action(app, 1, DriveModePromptReceiver.ACTION_ENABLE))
             .addAction(0, app.getString(R.string.drive_prompt_decline), action(app, 2, DriveModePromptReceiver.ACTION_DECLINE))
             .build()

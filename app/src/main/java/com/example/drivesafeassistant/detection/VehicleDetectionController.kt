@@ -86,6 +86,23 @@ object VehicleDetectionController {
                     .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_EXIT)
                     .build()
             )
+            if (DrivePrefs.isCyclingDetectEnabled(app)) {
+                add(
+                    ActivityTransition.Builder()
+                        .setActivityType(DetectedActivity.ON_BICYCLE)
+                        .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_ENTER)
+                        .build()
+                )
+                add(
+                    ActivityTransition.Builder()
+                        .setActivityType(DetectedActivity.ON_BICYCLE)
+                        .setActivityTransition(ActivityTransition.ACTIVITY_TRANSITION_EXIT)
+                        .build()
+                )
+            } else if (DrivePrefs.isOnBicycle(app)) {
+                DrivePrefs.setOnBicycle(app, false)
+                onDrivingSignalLost(app, "cycling detect off")
+            }
             for (type in NON_VEHICLE_ACTIVITY_TYPES) {
                 add(
                     ActivityTransition.Builder()
@@ -129,6 +146,7 @@ object VehicleDetectionController {
         DriveSafeLog.call("VehicleDetection.onVehicleEnter")
         cancelExitTimeout(app)
         DrivePrefs.setInVehicle(app, true)
+        DrivePrefs.setOnBicycle(app, false)
         DrivePrefs.setPendingExitDisableAt(app, 0L)
         maybePrompt(app, "in_vehicle enter")
         notifyStateChanged(app)
@@ -141,12 +159,33 @@ object VehicleDetectionController {
         onDrivingSignalLost(app, "in_vehicle exit")
     }
 
+    fun onBicycleEnter(context: Context) {
+        val app = context.applicationContext
+        if (!DrivePrefs.isCyclingDetectEnabled(app)) return
+        DriveSafeLog.call("VehicleDetection.onBicycleEnter")
+        cancelExitTimeout(app)
+        DrivePrefs.setOnBicycle(app, true)
+        DrivePrefs.setInVehicle(app, false)
+        DrivePrefs.setPendingExitDisableAt(app, 0L)
+        maybePrompt(app, "bicycle enter")
+        notifyStateChanged(app)
+    }
+
+    fun onBicycleExit(context: Context) {
+        val app = context.applicationContext
+        DriveSafeLog.call("VehicleDetection.onBicycleExit")
+        DrivePrefs.setOnBicycle(app, false)
+        onDrivingSignalLost(app, "bicycle exit")
+    }
+
     fun onNonVehicleActivity(context: Context, activityType: Int) {
         val app = context.applicationContext
-        if (!DrivePrefs.isInVehicle(app)) return
+        val wasRiding = DrivePrefs.isInVehicle(app) || DrivePrefs.isOnBicycle(app)
+        if (!wasRiding) return
         DriveSafeLog.call("VehicleDetection.onNonVehicleActivity", "type=$activityType")
         DrivePrefs.setInVehicle(app, false)
-        onDrivingSignalLost(app, "left vehicle via activity=$activityType")
+        DrivePrefs.setOnBicycle(app, false)
+        onDrivingSignalLost(app, "left ride via activity=$activityType")
     }
 
     fun onBluetoothDeviceConnected(context: Context, device: BluetoothDevice) {
@@ -314,8 +353,9 @@ object VehicleDetectionController {
         syncCarMode(app)
         syncCarBluetooth(app)
         clearStaleInVehicle(app, carBt = DrivePrefs.isCarBluetoothConnected(app))
+        clearStaleBicycle(app)
         if (isDrivingLikely(app)) {
-            maybePrompt(app, "refresh")
+            maybePrompt(app, if (DrivePrefs.isOnBicycle(app) && !DrivePrefs.isInVehicle(app)) "bicycle refresh" else "refresh")
         }
         notifyStateChanged(app)
     }
@@ -324,24 +364,46 @@ object VehicleDetectionController {
         val pendingAt = DrivePrefs.pendingExitDisableAt(context)
         return when {
             !DrivePrefs.isAutoDetectEnabled(context) -> "Auto-detect off"
-            DrivePrefs.isPromptPending(context) -> "Car detected · waiting for your confirmation"
+            DrivePrefs.isPromptPending(context) -> {
+                if (DrivePrefs.isOnBicycle(context) && !carSignalsPresent(context)) {
+                    "Cycling detected · waiting for your confirmation"
+                } else {
+                    "Car or cycling detected · waiting for your confirmation"
+                }
+            }
             pendingAt > 0L && !isDrivingLikely(context) && Speech.isDriveModeOn(context) -> {
                 val remainingMin = ((pendingAt - System.currentTimeMillis())
                     .coerceAtLeast(0L) / 60_000L).toInt() + 1
-                "Not in a car · Drive Mode turns off in ~${remainingMin} min"
+                "Not driving or cycling · Drive Mode turns off in ~${remainingMin} min"
             }
             DrivePrefs.isExitTimeoutManual(context) && Speech.isDriveModeOn(context) &&
                 !isDrivingLikely(context) ->
                 "Drive Mode on · turn it off yourself (Manual)"
-            !isDrivingLikely(context) -> "Listening for car / driving…"
-            DrivePrefs.isPromptDeclinedUntilExit(context) -> "Car detected · Drive Mode skipped for this trip"
+            !isDrivingLikely(context) ->
+                if (DrivePrefs.isCyclingDetectEnabled(context)) {
+                    "Listening for car / cycling…"
+                } else {
+                    "Listening for car / driving…"
+                }
+            DrivePrefs.isPromptDeclinedUntilExit(context) ->
+                if (DrivePrefs.isOnBicycle(context) && !carSignalsPresent(context)) {
+                    "Cycling detected · Drive Mode skipped for this ride"
+                } else {
+                    "Car detected · Drive Mode skipped for this trip"
+                }
             else -> {
                 val bits = buildList {
                     if (DrivePrefs.isCarBluetoothConnected(context)) add("car Bluetooth")
                     if (DrivePrefs.isCarModeActive(context)) add("car mode")
                     if (DrivePrefs.isInVehicle(context)) add("in vehicle")
+                    if (DrivePrefs.isOnBicycle(context)) add("cycling")
                 }.joinToString(" · ")
-                "Car detected" + if (bits.isNotEmpty()) " · $bits" else ""
+                val prefix = if (DrivePrefs.isOnBicycle(context) && !carSignalsPresent(context)) {
+                    "Cycling detected"
+                } else {
+                    "Car detected"
+                }
+                prefix + if (bits.isNotEmpty()) " · $bits" else ""
             }
         }
     }
@@ -371,6 +433,13 @@ object VehicleDetectionController {
 
     private fun isDrivingLikely(context: Context): Boolean {
         return DrivePrefs.isInVehicle(context) ||
+            DrivePrefs.isOnBicycle(context) ||
+            DrivePrefs.isCarBluetoothConnected(context) ||
+            DrivePrefs.isCarModeActive(context)
+    }
+
+    private fun carSignalsPresent(context: Context): Boolean {
+        return DrivePrefs.isInVehicle(context) ||
             DrivePrefs.isCarBluetoothConnected(context) ||
             DrivePrefs.isCarModeActive(context)
     }
@@ -384,6 +453,21 @@ object VehicleDetectionController {
         DriveSafeLog.call("VehicleDetection.clearStaleInVehicle", "ageMs=$age")
         DrivePrefs.setInVehicle(context, false)
         onDrivingSignalLost(context, "stale in_vehicle")
+    }
+
+    private fun clearStaleBicycle(context: Context) {
+        if (!DrivePrefs.isOnBicycle(context)) return
+        if (!DrivePrefs.isCyclingDetectEnabled(context)) {
+            DrivePrefs.setOnBicycle(context, false)
+            onDrivingSignalLost(context, "cycling detect off")
+            return
+        }
+        val since = DrivePrefs.onBicycleSince(context)
+        val age = if (since > 0L) System.currentTimeMillis() - since else Long.MAX_VALUE
+        if (age < IN_VEHICLE_STALE_MS) return
+        DriveSafeLog.call("VehicleDetection.clearStaleBicycle", "ageMs=$age")
+        DrivePrefs.setOnBicycle(context, false)
+        onDrivingSignalLost(context, "stale bicycle")
     }
 
     private fun syncCarMode(context: Context) {
@@ -468,11 +552,11 @@ object VehicleDetectionController {
 
     private fun enableDriveMode(context: Context, speak: Boolean, reason: String) {
         DriveSafeLog.call("VehicleDetection.enableDriveMode", reason)
+        // Start the media FGS while the user action / visible UI can still grant WIU,
+        // then bind the listener and speak through the already-running service.
+        DriveModeSpeechService.start(context)
         NotificationReaderService.ensureBound(context)
         Speech.setDriveMode(context, true)
-        // Start FGS first, then speak through it — ensureFresh used to tear down a warm TTS
-        // on the first toggle and the first alerts were lost until the app was opened again.
-        DriveModeSpeechService.start(context)
         if (speak) {
             DriveModeSpeechService.speak(context, "Drive mode enabled.")
         }

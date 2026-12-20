@@ -40,11 +40,13 @@ fun MainScreen(
     hasNotificationAccess: Boolean,
     isListenerConnected: Boolean,
     autoDetectEnabled: Boolean,
+    cyclingDetectEnabled: Boolean,
     exitTimeoutMinutes: Int,
     ttsLanguagePreference: TtsLanguagePreference,
     detectionStatus: String,
     onToggleDriveMode: (Boolean) -> Unit,
     onToggleAutoDetect: (Boolean) -> Unit,
+    onToggleCyclingDetect: (Boolean) -> Unit,
     onExitTimeoutChange: (Int) -> Unit,
     onTtsLanguageChange: (TtsLanguagePreference) -> Unit,
     onRequestNotificationAccess: () -> Unit,
@@ -124,7 +126,7 @@ fun MainScreen(
         ) {
             LabeledHelpRow(
                 title = "Drive Mode Active",
-                help = "You can always turn this on or off by hand.",
+                help = "Reads new notifications aloud. You can always turn this on or off by hand — for driving, cycling, or testing.",
                 titleStyle = MaterialTheme.typography.titleMedium,
                 modifier = Modifier.weight(1f).padding(end = 12.dp)
             )
@@ -134,7 +136,7 @@ fun MainScreen(
         HorizontalDivider(modifier = Modifier.padding(vertical = 16.dp))
 
         Text(
-            text = "Automatic car detection",
+            text = "Automatic car & cycling detection",
             style = MaterialTheme.typography.titleMedium,
             modifier = Modifier.fillMaxWidth()
         )
@@ -153,8 +155,8 @@ fun MainScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             LabeledHelpRow(
-                title = "Ask when a car is detected",
-                help = "On new Bluetooth audio devices asks Always / Enable / Never. Also prompts for car mode or driving detection.",
+                title = "Ask when driving is detected",
+                help = "On new Bluetooth audio devices asks Always / Enable / Never. Also prompts for car mode, driving, or cycling. Drive Mode is the same for car and bike.",
                 titleStyle = MaterialTheme.typography.bodyLarge,
                 modifier = Modifier.weight(1f).padding(end = 12.dp)
             )
@@ -162,9 +164,28 @@ fun MainScreen(
         }
 
         Spacer(Modifier.height(16.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            LabeledHelpRow(
+                title = "Also detect cycling",
+                help = "Uses Activity Recognition. When a ride starts, the app asks to enable the same Drive Mode used in a car, then reads notifications aloud.",
+                titleStyle = MaterialTheme.typography.bodyLarge,
+                modifier = Modifier.weight(1f).padding(end = 12.dp)
+            )
+            Switch(
+                checked = cyclingDetectEnabled,
+                onCheckedChange = onToggleCyclingDetect,
+                enabled = autoDetectEnabled
+            )
+        }
+
+        Spacer(Modifier.height(16.dp))
         LabeledHelpRow(
-            title = "Turn off when not in a car",
-            help = "After the phone stops detecting a car, Drive Mode turns off after this delay — even if you turned it on manually. Manual means you always switch it off yourself.",
+            title = "Turn off when not driving or cycling",
+            help = "After the phone stops detecting a car or a bike ride, Drive Mode turns off after this delay — even if you turned it on manually. Manual means you always switch it off yourself.",
             titleStyle = MaterialTheme.typography.bodyLarge,
             modifier = Modifier
                 .fillMaxWidth()

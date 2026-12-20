@@ -27,6 +27,14 @@ class VehicleTransitionReceiver : BroadcastReceiver() {
                     event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_EXIT ->
                     VehicleDetectionController.onVehicleExit(context)
 
+                event.activityType == DetectedActivity.ON_BICYCLE &&
+                    event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER ->
+                    VehicleDetectionController.onBicycleEnter(context)
+
+                event.activityType == DetectedActivity.ON_BICYCLE &&
+                    event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_EXIT ->
+                    VehicleDetectionController.onBicycleExit(context)
+
                 event.transitionType == ActivityTransition.ACTIVITY_TRANSITION_ENTER &&
                     event.activityType in NON_VEHICLE_CLEAR_TYPES ->
                     VehicleDetectionController.onNonVehicleActivity(context, event.activityType)
