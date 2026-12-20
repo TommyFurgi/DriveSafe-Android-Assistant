@@ -11,6 +11,7 @@ class BootCompletedReceiver : BroadcastReceiver() {
         if (intent?.action != Intent.ACTION_BOOT_COMPLETED) return
         DriveSafeLog.call("BootCompletedReceiver", "auto=${DrivePrefs.isAutoDetectEnabled(context)}")
         DrivePrefs.setInVehicle(context, false)
+        DrivePrefs.setOnBicycle(context, false)
         if (DrivePrefs.isAutoDetectEnabled(context)) {
             VehicleDetectionController.start(context)
         }

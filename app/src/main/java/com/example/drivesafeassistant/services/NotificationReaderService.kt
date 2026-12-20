@@ -51,6 +51,7 @@ class NotificationReaderService : NotificationListenerService() {
         )
 
         if (!Speech.isDriveModeOn(this)) return
+        DriveModeSpeechService.ensureRunning(this)
         if (sbn.packageName == packageName) return
         if (sbn.notification.flags and Notification.FLAG_GROUP_SUMMARY != 0) return
         if (isMediaOrTransport(sbn)) {
@@ -131,12 +132,15 @@ class NotificationReaderService : NotificationListenerService() {
     )
 
     companion object {
-        private const val REBIND_RETRY_MS = 1500L
+        private const val REBIND_RETRY_MS = 2_000L
         private const val MAX_SPOKEN_KEYS = 100
 
         @Volatile
         var isConnected: Boolean = false
             private set
+
+        @Volatile
+        private var bindInFlight = false
 
         fun hasAccess(context: Context): Boolean =
             NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -148,7 +152,12 @@ class NotificationReaderService : NotificationListenerService() {
             DriveSafeLog.call("NotificationReader.ensureBound", "access=$access connected=$isConnected")
 
             if (!access || isConnected) return
+            if (bindInFlight) {
+                DriveSafeLog.call("NotificationReader.ensureBound", "bind already in flight")
+                return
+            }
 
+            bindInFlight = true
             DriveSafeLog.call("NotificationReader.requestRebind")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 requestRebind(component)
@@ -156,11 +165,23 @@ class NotificationReaderService : NotificationListenerService() {
 
             Handler(Looper.getMainLooper()).postDelayed({
                 if (isConnected) {
+                    bindInFlight = false
                     DriveSafeLog.call("NotificationReader.ensureBound", "rebind succeeded")
                     return@postDelayed
                 }
-                DriveSafeLog.call("NotificationReader.softToggleComponent", "rebind failed, forcing reset")
-                softToggleComponent(app, component)
+                DriveSafeLog.call("NotificationReader.requestRebind", "retry")
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    requestRebind(component)
+                }
+                Handler(Looper.getMainLooper()).postDelayed({
+                    bindInFlight = false
+                    if (isConnected) {
+                        DriveSafeLog.call("NotificationReader.ensureBound", "rebind succeeded on retry")
+                        return@postDelayed
+                    }
+                    DriveSafeLog.call("NotificationReader.softToggleComponent", "rebind failed, forcing reset")
+                    softToggleComponent(app, component)
+                }, REBIND_RETRY_MS)
             }, REBIND_RETRY_MS)
         }
 

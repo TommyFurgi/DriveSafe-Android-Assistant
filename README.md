@@ -18,6 +18,8 @@ The goal of this project is to create a context-aware native Android application
 * **[2026-12-06]** – Auto car detection (Activity Recognition + car Bluetooth + car mode), enable prompt, exit timeout.
 * **[2026-12-15]** – Skip media notifications (Spotify etc.), dedupe by notification key, fix sticky `IN_VEHICLE` state, collapsible help texts in UI.
 * **[2026-12-15]** – Bluetooth prompt with Always / Enable / Never — remembers car vs headphones per device.
+* **[2026-12-20]** – Cycling detection (`ON_BICYCLE`) shares the same Drive Mode / TTS pipeline as car detection.
+* **[2026-12-20]** – Keep Drive Mode media FGS + listener alive so notifications are read after leaving the app.
 
 ---
 
@@ -25,7 +27,7 @@ The goal of this project is to create a context-aware native Android application
 
 ### 🟢 Must-Have Requirements
 1. **Vehicle Motion Detection (`Activity Recognition API`)** ✅  
-   - Detects driving via Activity Transitions; also uses car Bluetooth and Android car mode as extra signals.
+   - Detects driving via Activity Transitions; also uses car Bluetooth and Android car mode as extra signals. Cycling uses `ON_BICYCLE` and the same Drive Mode prompt.
 2. **Background Operation (`Foreground Services`)** ✅  
    - Drive Mode stays alive with a persistent notification so TTS works with the app closed.
 3. **Notification Interception (`NotificationListenerService`)** ✅  
@@ -34,7 +36,7 @@ The goal of this project is to create a context-aware native Android application
    - Local TTS with Auto / English / Polish language preference.
 
 ### 🟡 Nice-to-Have / Optional Features
-1. **Extended Activity Recognition**  
+1. **Extended Activity Recognition** ✅  
    - Additional detection support for cycling scenarios.
 2. **App Whitelist / Custom Selection**  
    - A user-friendly settings screen allowing the user to choose which specific applications (e.g., SMS, WhatsApp, Messenger) are allowed to trigger the reading assistant.

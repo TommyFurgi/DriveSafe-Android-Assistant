@@ -8,6 +8,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import java.util.Locale
@@ -37,6 +38,7 @@ object Speech : TextToSpeech.OnInitListener {
     private var initializing = false
     private var retryAfterRecreate: PendingUtterance? = null
     private var focusGranted = false
+    private var wakeLock: PowerManager.WakeLock? = null
 
     @Volatile var isReady = false
         private set
@@ -121,6 +123,7 @@ object Speech : TextToSpeech.OnInitListener {
         retryAfterRecreate = null
         runCatching { tts?.stop() }
         abandonFocus()
+        releaseWakeLock()
     }
 
     fun shutdown() {
@@ -154,22 +157,26 @@ object Speech : TextToSpeech.OnInitListener {
         engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {
                 DriveSafeLog.call("Speech.onStart", "id=$utteranceId")
+                acquireWakeLock()
             }
 
             override fun onDone(utteranceId: String?) {
                 DriveSafeLog.call("Speech.onDone", "id=$utteranceId")
                 abandonFocus()
+                releaseWakeLock()
             }
 
             @Deprecated("Deprecated in Java")
             override fun onError(utteranceId: String?) {
                 DriveSafeLog.call("Speech.onError", "id=$utteranceId")
                 abandonFocus()
+                releaseWakeLock()
             }
 
             override fun onError(utteranceId: String?, errorCode: Int) {
                 DriveSafeLog.call("Speech.onError", "id=$utteranceId code=$errorCode")
                 abandonFocus()
+                releaseWakeLock()
             }
         })
 
@@ -242,7 +249,11 @@ object Speech : TextToSpeech.OnInitListener {
     ) {
         val used = applyLanguage(engine, language)
         DriveSafeLog.call("Speech.say", "queue=$queue lang=$used text=\"$text\"")
+        acquireWakeLock()
         requestFocus()
+        if (!focusGranted) {
+            DriveSafeLog.call("Speech.say", "audio focus not granted — speaking anyway")
+        }
         val mode = if (queue) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
         val params = Bundle().apply {
             putInt(TextToSpeech.Engine.KEY_PARAM_STREAM, AudioManager.STREAM_MUSIC)
@@ -310,8 +321,26 @@ object Speech : TextToSpeech.OnInitListener {
                 .build()
                 .also { focus = it }
             val result = audio.requestAudioFocus(request)
-            focusGranted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            DriveSafeLog.call("Speech.requestFocus", "result=$result")
+            focusGranted = result == AudioManager.AUDIOFOCUS_REQUEST_GRANTED ||
+                result == AudioManager.AUDIOFOCUS_REQUEST_DELAYED
+            DriveSafeLog.call("Speech.requestFocus", "result=$result granted=$focusGranted")
+        }
+    }
+
+    private fun acquireWakeLock() {
+        if (!::appContext.isInitialized) return
+        val pm = appContext.getSystemService(PowerManager::class.java) ?: return
+        if (wakeLock == null) {
+            wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DriveSafe:speech").apply {
+                setReferenceCounted(false)
+            }
+        }
+        runCatching { wakeLock?.acquire(60_000L) }
+    }
+
+    private fun releaseWakeLock() {
+        runCatching {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
         }
     }
 

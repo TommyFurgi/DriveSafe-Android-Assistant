@@ -5,9 +5,12 @@ import android.content.Context
 object DrivePrefs {
     private const val PREFS = "drive_safe_prefs"
     private const val KEY_AUTO_DETECT = "auto_detect_enabled"
+    private const val KEY_DETECT_CYCLING = "detect_cycling_enabled"
     private const val KEY_EXIT_TIMEOUT_MIN = "exit_timeout_minutes"
     private const val KEY_IN_VEHICLE = "in_vehicle"
     private const val KEY_IN_VEHICLE_SINCE = "in_vehicle_since"
+    private const val KEY_ON_BICYCLE = "on_bicycle"
+    private const val KEY_ON_BICYCLE_SINCE = "on_bicycle_since"
     private const val KEY_PROMPT_DECLINED = "prompt_declined_until_exit"
     private const val KEY_PROMPT_PENDING = "prompt_pending"
     private const val KEY_CAR_BT_CONNECTED = "car_bt_connected"
@@ -28,6 +31,14 @@ object DrivePrefs {
     fun setAutoDetectEnabled(context: Context, enabled: Boolean) {
         DriveSafeLog.call("DrivePrefs.setAutoDetectEnabled", "enabled=$enabled")
         prefs(context).edit().putBoolean(KEY_AUTO_DETECT, enabled).apply()
+    }
+
+    fun isCyclingDetectEnabled(context: Context) =
+        prefs(context).getBoolean(KEY_DETECT_CYCLING, true)
+
+    fun setCyclingDetectEnabled(context: Context, enabled: Boolean) {
+        DriveSafeLog.call("DrivePrefs.setCyclingDetectEnabled", "enabled=$enabled")
+        prefs(context).edit().putBoolean(KEY_DETECT_CYCLING, enabled).apply()
     }
 
     fun exitTimeoutMinutes(context: Context) =
@@ -57,6 +68,20 @@ object DrivePrefs {
         prefs(context).edit()
             .putBoolean(KEY_IN_VEHICLE, inVehicle)
             .putLong(KEY_IN_VEHICLE_SINCE, if (inVehicle) System.currentTimeMillis() else 0L)
+            .apply()
+    }
+
+    fun isOnBicycle(context: Context) =
+        prefs(context).getBoolean(KEY_ON_BICYCLE, false)
+
+    fun onBicycleSince(context: Context) =
+        prefs(context).getLong(KEY_ON_BICYCLE_SINCE, 0L)
+
+    fun setOnBicycle(context: Context, onBicycle: Boolean) {
+        DriveSafeLog.call("DrivePrefs.setOnBicycle", "onBicycle=$onBicycle")
+        prefs(context).edit()
+            .putBoolean(KEY_ON_BICYCLE, onBicycle)
+            .putLong(KEY_ON_BICYCLE_SINCE, if (onBicycle) System.currentTimeMillis() else 0L)
             .apply()
     }
 
